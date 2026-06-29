@@ -590,10 +590,27 @@ func (m *MetaClient) handleDeleteThenInsertMessage(tk handlerParams, msg *table.
 }
 
 func (m *MetaClient) wrapMessageDeleteNotice(tk handlerParams, messageID string) bridgev2.RemoteEvent {
-	zerolog.Ctx(tk.ctx).Info().Str("deleted_message_id", messageID).Msg("Intercepted message delete attempt, sending notice instead.")
+	log := zerolog.Ctx(tk.ctx)
+	portalKey := tk.Portal
+	uncertainReceiver := tk.IsUncertainReceiver()
+	// Standalone delete commands usually arrive without any thread metadata, so
+	// tk.Portal is synthesized from an UNKNOWN_THREAD_TYPE and ends up with the
+	// user login attached as the receiver. For group chats the real portal has
+	// an empty receiver, so that key points at a different portal and the notice
+	// lands in the wrong (new) room. Anchor the notice to the room where the
+	// deleted message actually lives so it always posts in the same room.
+	if existing, err := m.Main.Bridge.DB.Message.GetFirstPartByID(tk.ctx, m.UserLogin.ID, metaid.MakeFBMessageID(messageID)); err != nil {
+		log.Warn().Err(err).Str("deleted_message_id", messageID).
+			Msg("Failed to look up deleted message for delete notice, falling back to thread portal key")
+	} else if existing != nil {
+		portalKey = existing.Room
+		uncertainReceiver = false
+	}
+	log.Info().Str("deleted_message_id", messageID).Object("portal_key", portalKey).
+		Msg("Intercepted message delete attempt, sending notice instead.")
 	return &DeleteNoticeEvent{
-		portalKey:         tk.Portal,
-		uncertainReceiver: tk.IsUncertainReceiver(),
+		portalKey:         portalKey,
+		uncertainReceiver: uncertainReceiver,
 		deletedMessageID:  messageID,
 		timestamp:         time.Now(),
 		m:                 m,
